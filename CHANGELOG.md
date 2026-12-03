@@ -13,6 +13,8 @@ All notable changes to SpatialNET are documented in this file. The format follow
 
 - `UnionAll` of polygons cancels opposite segments of the oriented rings before the overlay (ADR 0056): borders shared by neighbours, e.g. of a coverage of parcels, need no noding. A grid of 40,000 shuffled squares united in blocks of 1,000: 23.8 s before, 0.9 s after. The results stay those of the overlay up to the grid.
 - The nesting of the rings of a polygon tests a ring only against rings whose envelope contains its own (STR index, #38): unions with thousands of separate parts no longer slow down quadratically.
+- `UnionAll` of polygons passes parts that meet no other part and lie on the grid of the call into the result unchanged, past the overlay (ADR 0057): uniting results of earlier unions with the same `gridSize` no longer nodes their separate parts again.
+- `UnionAll` of polygons takes inputs whose rings meet only in vertices (holes touching their shell, parts touching), as overlay results have them, without normalising them by an overlay first; the hole assignment of the overlay and the nesting of rings use an STR index and a locator by bands for rings asked many times (ADR 0057). The union of two results of 2,200 rings each: 5.1 s before, 1.1 s after; the check whether rings may be taken as they are finds the pairs of segments with an STR index instead of a sweep over x. A dissolve of 3.1 million cadastral polygons by land use in a host: 36 minutes with ADR 0056 alone, 14 minutes with ADR 0057.
 
 ## [0.10.0-preview.8] - 2026-11-22
 

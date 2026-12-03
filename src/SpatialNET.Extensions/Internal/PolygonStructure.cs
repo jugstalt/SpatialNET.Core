@@ -77,6 +77,19 @@ internal static class PolygonStructure
         var finite = envelopes.All(e => double.IsFinite(e.MinX) && double.IsFinite(e.MinY) && double.IsFinite(e.MaxX) && double.IsFinite(e.MaxY));
         var index = n > SmallRingCount && finite ? new SpatialIndex<int>(envelopes.Select((e, i) => (e, i))) : null;
         var candidates = new List<int>();
+        // a large ring asked for many others gets a locator by bands (ADR 0057)
+        var asked = new int[n];
+        var locators = new RingLocator?[n];
+
+        bool Inside(int outer, int inner)
+        {
+            if (locators[outer] is null && ++asked[outer] > 4 && finite && RingLocator.Suits(rings[outer]))
+            {
+                locators[outer] = new RingLocator(rings[outer]);
+            }
+
+            return locators[outer] is { } locator ? Contains(locator, rings[inner]) : Contains(rings[outer], rings[inner]);
+        }
 
         for (int i = 0; i < n; i++)
         {
@@ -93,7 +106,7 @@ internal static class PolygonStructure
 
             foreach (int j in candidates)
             {
-                if (i != j && (!finite || envelopes[j].Contains(envelopes[i])) && Contains(rings[j], rings[i]))
+                if (i != j && (!finite || envelopes[j].Contains(envelopes[i])) && Inside(j, i))
                 {
                     depth[i]++;
                     if (parent[i] < 0 || area[j] < area[parent[i]])
@@ -209,12 +222,17 @@ internal static class PolygonStructure
     }
 
     /// <summary>Whether <paramref name="inner"/> lies inside <paramref name="outer"/> (rings do not cross).</summary>
-    private static bool Contains(Coordinate[] outer, Coordinate[] inner)
+    private static bool Contains(Coordinate[] outer, Coordinate[] inner) => Contains(p => Rings.Locate(p, outer), inner);
+
+    /// <summary>The same with a prepared locator of the outer ring.</summary>
+    private static bool Contains(RingLocator outer, Coordinate[] inner) => Contains(outer.Locate, inner);
+
+    private static bool Contains(Func<Coordinate, Location> locate, Coordinate[] inner)
     {
         // Ein Vertex, der nicht auf dem Rand liegt, entscheidet; sonst ein Kantenmittelpunkt.
         foreach (var p in inner)
         {
-            var location = Rings.Locate(p, outer);
+            var location = locate(p);
             if (location != Location.Boundary)
             {
                 return location == Location.Inside;
@@ -224,7 +242,7 @@ internal static class PolygonStructure
         for (int i = 1; i < inner.Length; i++)
         {
             var mid = new Coordinate((inner[i - 1].X + inner[i].X) / 2, (inner[i - 1].Y + inner[i].Y) / 2);
-            var location = Rings.Locate(mid, outer);
+            var location = locate(mid);
             if (location != Location.Boundary)
             {
                 return location == Location.Inside;

@@ -156,7 +156,8 @@ public static partial class Overlays
     /// </summary>
     private static IGeometry2D UnionAreasInOnePass(List<IGeometry2D> items, bool valid, IGeometryFactory f, double size)
     {
-        var oriented = new List<Coordinate[]>();
+        var grid = new GridModel(size);
+        var all = new List<Part>();
         foreach (var item in items)
         {
             var polygon = (IPolygon2D)item;
@@ -165,29 +166,113 @@ public static partial class Overlays
                 polygon = (IPolygon2D)Normalize(polygon, 2, FillRule.EvenOdd, f, size);
             }
 
-            foreach (var part in PolygonStructure.Build(polygon))
-            {
-                oriented.Add(part.Shell);
-                oriented.AddRange(part.Holes);
-            }
+            all.AddRange(PolygonStructure.Build(polygon));
+        }
+
+        // a part that touches no other and lies on the grid already, e.g. of the union of a previous block, is part of the
+        // result as it is: the overlay would give it back unchanged (ADR 0057)
+        var passed = IsolatedOnGrid(all, grid);
+        var oriented = new List<Coordinate[]>();
+        for (int i = 0; i < all.Count; i++)
+        {
+            if (passed[i]) continue;
+            oriented.Add(all[i].Shell);
+            oriented.AddRange(all[i].Holes);
         }
 
         // borders shared by neighbours cancel in the sum of windings: they need no noding (ADR 0056)
-        var grid = new GridModel(size);
         var rings = SharedEdges.Cancel(oriented, grid).Select(r => (r, 0, true)).ToList();
-        if (rings.Count == 0)
+        var parts = new List<PolygonPart>();
+        if (rings.Count > 0)
         {
-            return f.CreatePolygon([], items[0]);
+            var engine = new OverlayEngine([null, null], grid, [FillRule.Positive, FillRule.Positive], rings);
+            parts.AddRange(engine.Areas(h => engine.InsideLeft(h, 0)));
         }
 
-        var engine = new OverlayEngine([null, null], grid, [FillRule.Positive, FillRule.Positive], rings);
-        var parts = engine.Areas(h => engine.InsideLeft(h, 0));
+        for (int i = 0; i < all.Count; i++)
+        {
+            if (passed[i]) parts.Add(all[i].ToPolygonPart());
+        }
+
         return f.CreatePolygon(parts.Select(p => GeometryAccess.Restrict(p, f)).ToArray(), items[0]);
     }
 
     /// <summary>
-    /// Whether the rings of the polygon have area and do not meet: no two segments intersect, except neighbours in a ring at their
-    /// common vertex (exact). Then the nesting of the rings is their even-odd reading.
+    /// The parts whose envelope meets no envelope of another part (closed: touching counts as meeting) and all of whose
+    /// coordinates are points of the grid. Below a few parts the check is not worth it.
+    /// </summary>
+    private static bool[] IsolatedOnGrid(List<Part> parts, GridModel grid)
+    {
+        var result = new bool[parts.Count];
+        if (parts.Count < 3)
+        {
+            return result;
+        }
+
+        var envelopes = new Envelope2D[parts.Count];
+        var candidates = new bool[parts.Count];
+        for (int i = 0; i < parts.Count; i++)
+        {
+            envelopes[i] = EnvelopeOf(parts[i].Shell);
+            candidates[i] = double.IsFinite(envelopes[i].MinX) && double.IsFinite(envelopes[i].MinY)
+                && double.IsFinite(envelopes[i].MaxX) && double.IsFinite(envelopes[i].MaxY);
+        }
+
+        var index = new SpatialIndex<int>(Enumerable.Range(0, parts.Count).Where(i => candidates[i]).Select(i => (envelopes[i], i)));
+        var found = new List<int>();
+        for (int i = 0; i < parts.Count; i++)
+        {
+            if (!candidates[i]) continue;
+            found.Clear();
+            index.Query(envelopes[i], found);
+            result[i] = found.Count == 1 && OnGrid(parts[i].Shell, grid) && parts[i].Holes.All(h => OnGrid(h, grid));
+        }
+
+        return result;
+    }
+
+    private static bool OnGrid(Coordinate[] ring, GridModel grid)
+    {
+        foreach (var c in ring)
+        {
+            var p = grid.ToCoordinate(grid.Round(c));
+            if (p.X != c.X || p.Y != c.Y) return false;
+        }
+
+        return true;
+    }
+
+    private static Envelope2D EnvelopeOf(Coordinate[] ring)
+    {
+        double minX = double.PositiveInfinity, minY = double.PositiveInfinity, maxX = double.NegativeInfinity, maxY = double.NegativeInfinity;
+        foreach (var c in ring)
+        {
+            minX = Math.Min(minX, c.X);
+            minY = Math.Min(minY, c.Y);
+            maxX = Math.Max(maxX, c.X);
+            maxY = Math.Max(maxY, c.Y);
+        }
+
+        return new Envelope2D(minX, minY, maxX, maxY);
+    }
+
+    /// <summary>
+    /// Segments of two rings that meet only in a vertex both have (exact): a hole touching its shell, or two parts touching, as an
+    /// overlay result may have them. Rings oriented by their nesting still give winding 1 inside and 0 outside (ADR 0057).
+    /// </summary>
+    private static bool TouchAtVertex(Coordinate a, Coordinate b, Coordinate c, Coordinate d)
+    {
+        // the shared vertex, and the other ends not on the other segment (else they overlap)
+        if (Rings.SameXY(a, c)) return !Segments.IsOnSegment(b, c, d) && !Segments.IsOnSegment(d, a, b);
+        if (Rings.SameXY(a, d)) return !Segments.IsOnSegment(b, c, d) && !Segments.IsOnSegment(c, a, b);
+        if (Rings.SameXY(b, c)) return !Segments.IsOnSegment(a, c, d) && !Segments.IsOnSegment(d, a, b);
+        if (Rings.SameXY(b, d)) return !Segments.IsOnSegment(a, c, d) && !Segments.IsOnSegment(c, a, b);
+        return false;
+    }
+
+    /// <summary>
+    /// Whether the rings of the polygon have area and do not cross: no two segments intersect, except neighbours in a ring at their
+    /// common vertex and segments of different rings at a vertex of both (exact). Then the nesting of the rings is their even-odd reading.
     /// </summary>
     private static bool HasSimpleRings(IPolygon2D polygon)
     {
@@ -207,17 +292,20 @@ public static partial class Overlays
             for (int i = 1; i < ring.Count; i++) segments.Add((ring[i - 1], ring[i], r, i - 1, ring.Count - 1));
         }
 
-        var order = segments.OrderBy(s => Math.Min(s.A.X, s.B.X)).ToArray();
-        var active = new List<int>();
-        for (int k = 0; k < order.Length; k++)
+        // every pair of segments whose envelopes meet, found with an STR index (ADR 0057): a sweep over x with a list of
+        // active segments took quadratic time for the long rings of large results
+        var envelopes = segments.Select(s => new Envelope2D(Math.Min(s.A.X, s.B.X), Math.Min(s.A.Y, s.B.Y), Math.Max(s.A.X, s.B.X), Math.Max(s.A.Y, s.B.Y))).ToArray();
+        var index = new SpatialIndex<int>(envelopes.Select((e, i) => (e, i)));
+        var found = new List<int>();
+        for (int k = 0; k < segments.Count; k++)
         {
-            var s = order[k];
-            double minX = Math.Min(s.A.X, s.B.X), minY = Math.Min(s.A.Y, s.B.Y), maxY = Math.Max(s.A.Y, s.B.Y);
-            active.RemoveAll(i => Math.Max(order[i].A.X, order[i].B.X) < minX);
-            foreach (int i in active)
+            var s = segments[k];
+            found.Clear();
+            index.Query(envelopes[k], found);
+            foreach (int i in found)
             {
-                var t = order[i];
-                if (Math.Max(t.A.Y, t.B.Y) < minY || maxY < Math.Min(t.A.Y, t.B.Y)) continue;
+                if (i >= k) continue; // each pair once
+                var t = segments[i];
                 if (s.Ring == t.Ring && ((s.Index + 1) % s.Count == t.Index || (t.Index + 1) % t.Count == s.Index))
                 {
                     // neighbours share one vertex; they must not run back along each other
@@ -226,10 +314,8 @@ public static partial class Overlays
                     continue;
                 }
 
-                if (Segments.Intersects(s.A, s.B, t.A, t.B)) return false;
+                if (Segments.Intersects(s.A, s.B, t.A, t.B) && !(s.Ring != t.Ring && TouchAtVertex(s.A, s.B, t.A, t.B))) return false;
             }
-
-            active.Add(k);
         }
 
         return true;

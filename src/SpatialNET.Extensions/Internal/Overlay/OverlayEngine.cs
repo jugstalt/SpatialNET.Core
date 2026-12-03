@@ -222,21 +222,61 @@ internal sealed class OverlayEngine
 
         // Löcher dem kleinsten umgebenden Außenring zuordnen. Liegt der erste Vertex eines Lochs außerhalb der Hülle eines
         // Außenrings, ist er außen, und ContainsRing entscheidet an ihm: nicht enthalten (Vorfilter ohne Einfluss auf das Ergebnis).
+        // With many shells an STR index finds those whose bounds hold the first vertex, and a shell asked for many holes
+        // gets a locator by bands (ADR 0057); the candidates are tried in the order of the plain loop, so the answer is the same.
         var assigned = shells.Select(_ => new List<GridPoint[]>()).ToList();
         var bounds = holes.Count == 0 ? [] : shells.Select(s => Bounds(s.Ring)).ToArray();
+        var index = holes.Count > 0 && shells.Count > 16
+            ? new SpatialIndex<int>(bounds.Select((b, s) => (new Envelope2D(Lower(b.MinX), Lower(b.MinY), Upper(b.MaxX), Upper(b.MaxY)), s)))
+            : null;
+        var asked = new int[shells.Count];
+        var locators = new GridRingLocator?[shells.Count];
+        var candidates = new List<int>();
         foreach (var hole in holes)
         {
             int best = -1;
             var first = hole[0];
-            for (int s = 0; s < shells.Count; s++)
+            candidates.Clear();
+            if (index is null)
+            {
+                for (int s = 0; s < shells.Count; s++) candidates.Add(s);
+            }
+            else
+            {
+                index.Query(new Envelope2D(Lower(first.X), Lower(first.Y), Upper(first.X), Upper(first.Y)), candidates);
+                candidates.Sort();
+            }
+
+            foreach (int s in candidates)
             {
                 var b = bounds[s];
                 if (first.X < b.MinX || first.X > b.MaxX || first.Y < b.MinY || first.Y > b.MaxY) continue;
-                if (ContainsRing(shells[s].Ring, hole) && (best < 0 || shells[s].Area2 < shells[best].Area2)) best = s;
+                if (ContainsRing(s, hole) && (best < 0 || shells[s].Area2 < shells[best].Area2)) best = s;
             }
 
             if (best >= 0) assigned[best].Add(hole);
         }
+
+        bool ContainsRing(int s, GridPoint[] inner)
+        {
+            var outer = shells[s].Ring;
+            if (locators[s] is null && outer.Length > 64 && ++asked[s] > 4)
+            {
+                locators[s] = new GridRingLocator(outer);
+            }
+
+            foreach (var p in inner)
+            {
+                int location = locators[s]?.Locate(p) ?? Locate(p, outer);
+                if (location != 1) return location == 2;
+            }
+
+            return false;
+        }
+
+        // grid units as doubles, widened by a unit so the rounding to double never drops a candidate
+        static double Lower(long v) => (double)v - 1 - Math.Abs((double)v) * 1e-15;
+        static double Upper(long v) => (double)v + 1 + Math.Abs((double)v) * 1e-15;
 
         var parts = new List<PolygonPart>(shells.Count);
         for (int s = 0; s < shells.Count; s++)
