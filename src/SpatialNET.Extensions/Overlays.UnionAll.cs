@@ -156,7 +156,7 @@ public static partial class Overlays
     /// </summary>
     private static IGeometry2D UnionAreasInOnePass(List<IGeometry2D> items, bool valid, IGeometryFactory f, double size)
     {
-        var rings = new List<(Coordinate[] Path, int Operand, bool Area)>();
+        var oriented = new List<Coordinate[]>();
         foreach (var item in items)
         {
             var polygon = (IPolygon2D)item;
@@ -167,12 +167,20 @@ public static partial class Overlays
 
             foreach (var part in PolygonStructure.Build(polygon))
             {
-                rings.Add((part.Shell, 0, true));
-                foreach (var hole in part.Holes) rings.Add((hole, 0, true));
+                oriented.Add(part.Shell);
+                oriented.AddRange(part.Holes);
             }
         }
 
-        var engine = new OverlayEngine([null, null], new GridModel(size), [FillRule.Positive, FillRule.Positive], rings);
+        // borders shared by neighbours cancel in the sum of windings: they need no noding (ADR 0056)
+        var grid = new GridModel(size);
+        var rings = SharedEdges.Cancel(oriented, grid).Select(r => (r, 0, true)).ToList();
+        if (rings.Count == 0)
+        {
+            return f.CreatePolygon([], items[0]);
+        }
+
+        var engine = new OverlayEngine([null, null], grid, [FillRule.Positive, FillRule.Positive], rings);
         var parts = engine.Areas(h => engine.InsideLeft(h, 0));
         return f.CreatePolygon(parts.Select(p => GeometryAccess.Restrict(p, f)).ToArray(), items[0]);
     }

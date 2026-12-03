@@ -9,6 +9,11 @@ All notable changes to SpatialNET are documented in this file. The format follow
 - `ConnectionDecision.ConnectAndReport` (ADR 0055): connect or split as with `Connect` and add a `ConnectionReported` or `SplitReported` diagnostic, for data errors the network should not wait for (the notes are the list of places to fix).
 - `BuildDiagnostic.NodeTypeId` and `EdgeTypeId`: the pair of types the host's rule was asked with, for the refused and reported connections, so the host can name the rule that decided.
 
+### Changed
+
+- `UnionAll` of polygons cancels opposite segments of the oriented rings before the overlay (ADR 0056): borders shared by neighbours, e.g. of a coverage of parcels, need no noding. A grid of 40,000 shuffled squares united in blocks of 1,000: 23.8 s before, 0.9 s after. The results stay those of the overlay up to the grid.
+- The nesting of the rings of a polygon tests a ring only against rings whose envelope contains its own (STR index, #38): unions with thousands of separate parts no longer slow down quadratically.
+
 ## [0.10.0-preview.8] - 2026-11-22
 
 ### Added

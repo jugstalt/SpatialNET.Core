@@ -14,7 +14,8 @@ internal sealed record Part(Coordinate[] Shell, IReadOnlyList<Coordinate[]> Hole
 /// </summary>
 /// <remarks>
 /// Requires valid input (rings do not cross); for invalid input the result is
-/// deterministic but not guaranteed. O(n²) over the rings – optimization follows with #38.
+/// deterministic but not guaranteed. A ring is tested only against the rings whose envelope contains its own
+/// (STR index, ADR 0056), so polygons with thousands of parts, e.g. the union of many separate buildings, stay fast.
 /// </remarks>
 internal static class PolygonStructure
 {
@@ -66,12 +67,33 @@ internal static class PolygonStructure
         var depth = new int[n];
         var parent = new int[n];
         Array.Fill(parent, -1);
+        if (n < 2)
+        {
+            return (depth, parent);
+        }
+
+        // a ring can only lie inside a ring whose envelope contains its own: the index gives those candidates
+        var envelopes = rings.Select(EnvelopeOf).ToArray();
+        var finite = envelopes.All(e => double.IsFinite(e.MinX) && double.IsFinite(e.MinY) && double.IsFinite(e.MaxX) && double.IsFinite(e.MaxY));
+        var index = n > SmallRingCount && finite ? new SpatialIndex<int>(envelopes.Select((e, i) => (e, i))) : null;
+        var candidates = new List<int>();
 
         for (int i = 0; i < n; i++)
         {
-            for (int j = 0; j < n; j++)
+            candidates.Clear();
+            if (index is null)
             {
-                if (i != j && Contains(rings[j], rings[i]))
+                for (int j = 0; j < n; j++) candidates.Add(j);
+            }
+            else
+            {
+                index.Query(envelopes[i], candidates);
+                candidates.Sort(); // the order of the plain loop, so ties of the area resolve the same way
+            }
+
+            foreach (int j in candidates)
+            {
+                if (i != j && (!finite || envelopes[j].Contains(envelopes[i])) && Contains(rings[j], rings[i]))
                 {
                     depth[i]++;
                     if (parent[i] < 0 || area[j] < area[parent[i]])
@@ -83,6 +105,23 @@ internal static class PolygonStructure
         }
 
         return (depth, parent);
+    }
+
+    /// <summary>Below this many rings the plain loop is faster than building an index.</summary>
+    private const int SmallRingCount = 16;
+
+    private static Envelope2D EnvelopeOf(Coordinate[] ring)
+    {
+        double minX = double.PositiveInfinity, minY = double.PositiveInfinity, maxX = double.NegativeInfinity, maxY = double.NegativeInfinity;
+        foreach (var c in ring)
+        {
+            minX = Math.Min(minX, c.X);
+            minY = Math.Min(minY, c.Y);
+            maxX = Math.Max(maxX, c.X);
+            maxY = Math.Max(maxY, c.Y);
+        }
+
+        return new Envelope2D(minX, minY, maxX, maxY);
     }
 
     /// <summary>

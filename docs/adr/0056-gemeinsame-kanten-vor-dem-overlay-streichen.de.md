@@ -1,0 +1,20 @@
+# Gemeinsame Kanten vor dem Overlay von UnionAll streichen
+
+ADR 0047 vereinigt Polygone in einem Overlay aller ihrer orientierten Ringe. Ein Host hat damit die Benutzungsabschnitte eines Katasters aufgelöst (gView GIS, 3,1 Millionen Polygone mit etwa 18 Stützpunkten): Die Polygone bilden eine Coverage, rund 98 % ihrer Segmente sind die Grenze eines Nachbarn, in Gegenrichtung. Das Overlay hat jedes davon genodet und fast alle wieder verworfen. Bei vielen getrennten Teilen, etwa den Gebäuden eines Bezirks, kostete stattdessen `PolygonStructure.Build` die meiste Zeit: Es prüfte jeden Ring gegen jeden anderen (#38).
+
+*English version: [0056-gemeinsame-kanten-vor-dem-overlay-streichen.md](0056-gemeinsame-kanten-vor-dem-overlay-streichen.md)*
+
+## Konsequenzen
+
+- **Gegenläufige Segmente heben sich vor dem Noding auf.** Die Vereinigung liest die Summe der Windungen orientierter Ringe (ADR 0047). Ein Segment A→B eines Rings und B→A eines anderen tragen nirgends etwas zu dieser Summe bei, also nimmt `UnionAll` von Polygonen sie zuerst heraus: Die Segmente aller orientierten Ringe werden auf das Gitter des Overlays gerundet, je ungerichtetem Segment mit ihrer Richtung gezählt, und nur was sich nicht aufhebt, geht weiter. Der Rest wird wieder zu geschlossenen Pfaden verkettet (jeder Punkt hat gleich viele ausgehende wie eingehende Segmente) und wie die Rohringe des Buffers (ADR 0006) an das Overlay gegeben, wie bisher mit `FillRule.Positive`. Ein Punkt behält die erste Originalkoordinate, die auf ihn rundet, mit ihrem Z und M.
+- **Immer an, ohne Schalter.** Bei Polygonen ohne gemeinsame Grenzen hebt sich nichts auf, dann geht die Eingabe unverändert ins Overlay. Eine nicht exakte Coverage (T-Stöße, Lücken, Überlappungen, leicht versetzte Stützpunkte) ergibt trotzdem die Vereinigung: Nur was passt, hebt sich auf, der Rest wird wie bisher genodet.
+- **Ergebnisse:** dieselbe Fläche und dieselben Teile wie bisher, bis auf das Gitter. Stützpunkte können um etwa eine Gitterzelle abweichen, wo ein gestrichener Stützpunkt ein Hot Pixel für ein Segment war, das innerhalb einer Zelle daran vorbeiläuft; das ist die Toleranz, die ADR 0018 und 0047 schon zulassen. Kollineare Stützpunkte auf einer verbleibenden Grenze bleiben wie bisher Stützpunkte des Ergebnisses.
+- **Verschachtelung mit Index.** `PolygonStructure.Nesting` prüft einen Ring nur gegen die Ringe, deren Umgebungsrechteck seines enthält, gefunden mit einem STR-Index (`SpatialIndex`, ADR 0014) ab 17 Ringen; darunter die einfache Schleife. Das Ergebnis ist dasselbe, da ein Ring in einem anderen in dessen Umgebungsrechteck liegt; Gleichstände der Fläche lösen sich in derselben Reihenfolge auf.
+- **Geschwindigkeit:** ein Gitter aus 40.000 Quadraten mit 32 Stützpunkten, gemischt, vom Host in Blöcken zu 1.000 mit einem Gitter vereinigt: vorher 23,8 s, nachher 0,9 s (inklusive Morton-Reihenfolge des Hosts). 5.000 getrennte Quadrate und ihre Vereinigung mit einem weiteren Quadrat: weit unter einer Sekunde.
+- **Tests (ADR 0008):** `UnionAllCoverageTests`: ein Gitter aus Quadraten in beiden Orientierungen wird ein Polygon ohne Löcher; Quadrate um eine Lücke behalten sie als Loch, ein Quadrat darin schließt sie; ein Polygon mit Loch und das Polygon im Loch werden voll; ein T-Stoß, eine Lücke von einem Millimeter und ein Duplikat ergeben die Vereinigung des Overlays; eine Coverage aus Rechtecken mit ausgelassenen Stücken gleicht der Faltung von `Union`; 5.000 getrennte Teile. Die Tests von ADR 0018 und 0047 laufen unverändert.
+
+## Erwogene Optionen
+
+- Ein eigenes `CoverageUnion` wie in JTS, das die verbleibenden Kanten ohne Overlay zu Ringen verkettet (verworfen: braucht eine exakte Coverage und scheitert sonst oder liefert Splitter; das Streichen behält das Overlay für den Rest und ist für jede Eingabe korrekt)
+- Ein Schalter für den Aufrufer (verworfen: kostet einen Hash pro Segment und ändert nichts, wenn sich kein Segment aufhebt)
+- Die Originalkoordinaten statt der Gitterpunkte vergleichen (verworfen: Nachbarn, deren gemeinsame Stützpunkte sich im letzten Bit unterscheiden, höben sich nicht auf, obwohl das Overlay sie auf denselben Punkt rundet)
