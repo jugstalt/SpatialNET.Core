@@ -68,8 +68,8 @@ Example: from `v0.1.0-preview.1` to `v0.1.0-preview.2`.
 
 ## One-time setup
 
-- **nuget.org:** reserve the package IDs `SpatialNET.Core`, `SpatialNET.Extensions`, `SpatialNET.Imp`, `SpatialNET.IO`, `SpatialNET.Network` and `SpatialNET.Network.Building`, and create an API key that is allowed to push them. API keys expire; renew it before it does.
-- **GitHub:** add the API key as the secret `NUGET_API_KEY` of the environment `nuget` (Settings → Environments). Requiring a reviewer for that environment makes every release a deliberate approval.
+- **nuget.org:** reserve the package IDs `SpatialNET.Core`, `SpatialNET.Extensions`, `SpatialNET.Imp`, `SpatialNET.IO`, `SpatialNET.Network` and `SpatialNET.Network.Building`. Packages are pushed by **trusted publishing**, without a stored API key: under your account → *Trusted Publishing*, add a policy with repository owner `jugstalt`, repository `SpatialNET.Core`, workflow file `release.yml` and environment `nuget`. The workflow asks nuget.org for a key that is valid for one hour (`NuGet/login`); nothing expires between releases.
+- **GitHub:** add your nuget.org user name (the profile name, not the e-mail address) as the secret `NUGET_USER` of the environment `nuget` (Settings → Environments). The old secret `NUGET_API_KEY` is no longer used; delete it. Requiring a reviewer for that environment makes every release a deliberate approval.
 - **GitHub Pages:** in Settings → Pages, set the source to "GitHub Actions" so that [`.github/workflows/docs.yml`](.github/workflows/docs.yml) can publish the documentation.
 
 ## API compatibility check
